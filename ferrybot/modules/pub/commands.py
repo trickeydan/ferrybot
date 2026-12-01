@@ -7,7 +7,7 @@ from discord.app_commands import Group, command, describe
 
 from ferrybot.config import BotConfig
 
-from .utils import event_is_pub, get_formatted_pub_name, get_pub_buttons_view
+from .utils import get_formatted_pub_name, get_pub_buttons_view
 from .views import PubView
 from ferrybot.api import (
     FerryAPI,
@@ -69,15 +69,20 @@ class PubCommand(Group):
             tzinfo=self.config.timezone,
         )
 
-    def get_next_pub_scheduled_event(
+    async def get_next_pub_scheduled_event(
         self, guild: discord.Guild, *, ignore_time: bool = False
     ) -> discord.ScheduledEvent | None:
-        pub_time = self.get_next_pub_time()
+        # Only one pub event is booked at a time, so any upcoming pub event is the next one.
+        # An active event is the pub currently running, so only count it when ignoring time.
+        statuses = {discord.EventStatus.scheduled}
+        if ignore_time:
+            statuses.add(discord.EventStatus.active)
         for event in sorted(guild.scheduled_events, key=lambda se: se.start_time):
+            # The backend is the source of truth for which events are pubs, so a renamed
+            # pub event is still found and an unrelated event with "Pub" in its name is not.
             if (
-                event_is_pub(event)
-                and (ignore_time or event.start_time == pub_time)
-                and event.status in {discord.EventStatus.scheduled, discord.EventStatus.active}
+                event.status in statuses
+                and await self.api_client.get_pub_event_by_discord_id(event.id) is not None
             ):
                 return event
         return None
@@ -172,7 +177,7 @@ class PubCommand(Group):
         LOGGER.info(f"{interaction.user} used /pub next")
         assert interaction.guild is not None
 
-        if self.get_next_pub_scheduled_event(interaction.guild):
+        if await self.get_next_pub_scheduled_event(interaction.guild):
             LOGGER.info("A pub event already exists.")
             await interaction.response.send_message(
                 "A pub event already exists.",
@@ -203,7 +208,7 @@ class PubCommand(Group):
     async def attendees(self, interaction: discord.Interaction) -> None:
         assert interaction.guild
 
-        event = self.get_next_pub_scheduled_event(interaction.guild, ignore_time=True)
+        event = await self.get_next_pub_scheduled_event(interaction.guild, ignore_time=True)
         if event is None:
             LOGGER.info("No pub exists.")
             await interaction.response.send_message(
@@ -239,7 +244,7 @@ class PubCommand(Group):
         LOGGER.info(f"{interaction.user} used /pub change")
         assert interaction.guild is not None
 
-        scheduled_event = self.get_next_pub_scheduled_event(interaction.guild)
+        scheduled_event = await self.get_next_pub_scheduled_event(interaction.guild)
         if not scheduled_event:
             LOGGER.info("No upcoming pub event.")
             await interaction.response.send_message(
@@ -327,7 +332,7 @@ class PubCommand(Group):
             )
             return
 
-        event = self.get_next_pub_scheduled_event(interaction.guild, ignore_time=True)
+        event = await self.get_next_pub_scheduled_event(interaction.guild, ignore_time=True)
         if event is None:
             LOGGER.info("No pub exists.")
             await interaction.response.send_message(
@@ -382,7 +387,7 @@ class PubCommand(Group):
             )
             return
 
-        event = self.get_next_pub_scheduled_event(interaction.guild, ignore_time=True)
+        event = await self.get_next_pub_scheduled_event(interaction.guild, ignore_time=True)
         if event is None:
             LOGGER.info("No pub exists.")
             await interaction.response.send_message(

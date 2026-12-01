@@ -7,7 +7,7 @@ import discord
 from discord import EventStatus
 from discord.ext import tasks
 
-from ferrybot.api import FerryAPI
+from ferrybot.api import FerryAPI, PubEventSchema
 
 from ..module import Module
 from .commands import PubCommand
@@ -78,7 +78,7 @@ class PubModule(Module):
             return
 
         pub_time = self.pub_command.get_next_pub_time()
-        if self.pub_command.get_next_pub_scheduled_event(guild):
+        if await self.pub_command.get_next_pub_scheduled_event(guild):
             return
 
         pubs = await self.api_client.get_pubs(is_default=True)
@@ -123,20 +123,16 @@ class PubModule(Module):
         events = await self.client.guild.fetch_scheduled_events()
         LOGGER.info("Checking %d scheduled events for pub booking reminders.", len(events))
         for event in events:
-            if (
-                not event_is_pub(event)
-                or event.status is not EventStatus.scheduled
-                or not timedelta(0)
-                < event.start_time - now
-                <= timedelta(hours=config.pub.booking_reminder_hours, minutes=30)
+            if event.status is not EventStatus.scheduled or not timedelta(
+                0
+            ) < event.start_time - now <= timedelta(
+                hours=config.pub.booking_reminder_hours, minutes=30
             ):
                 continue
 
             pub_event = await self.api_client.get_pub_event_by_discord_id(event.id)
             if pub_event is None:
-                LOGGER.error(
-                    "Cannot send pub booking reminder: pub event was not found in the API."
-                )
+                # Not a pub event known to the backend.
                 continue
             if pub_event.booking is not None:
                 LOGGER.info("Skipping pub booking reminder; a table is already booked.")
@@ -178,6 +174,8 @@ class PubModule(Module):
         if not creator:
             return
 
+        # The bot creates the Discord event before registering it with the backend, so a new
+        # event can't be looked up there yet and has to be recognised by name.
         if event_is_pub(event):
             bot_user = self.client.user
             assert bot_user
@@ -200,44 +198,47 @@ class PubModule(Module):
         old_event: discord.ScheduledEvent,
         new_event: discord.ScheduledEvent,
     ) -> None:
-        if event_is_pub(old_event):
-            await self.handle_pub_event_change(client, old_event, new_event)
+        if old_event.status is new_event.status:
+            return
+        pub_event = await self.api_client.get_pub_event_by_discord_id(new_event.id)
+        if pub_event is None:
+            return
+        await self.handle_pub_event_change(client, old_event, new_event, pub_event)
 
     async def on_scheduled_event_user_add(
         self, client: "DiscordClient", event: discord.ScheduledEvent, user: discord.User
     ) -> None:
-        if event_is_pub(event):
-            pub_event = await self.api_client.get_pub_event_by_discord_id(event.id)
-            if pub_event:
-                person = await self.api_client.get_person_for_discord_member(user)
-                await self.api_client.add_attendee_to_pub_event(pub_event.id, person.id)
-                LOGGER.info(f"Added {person.display_name} to {pub_event}")
+        pub_event = await self.api_client.get_pub_event_by_discord_id(event.id)
+        if pub_event:
+            person = await self.api_client.get_person_for_discord_member(user)
+            await self.api_client.add_attendee_to_pub_event(pub_event.id, person.id)
+            LOGGER.info(f"Added {person.display_name} to {pub_event}")
 
     async def on_scheduled_event_user_remove(
         self, client: "DiscordClient", event: discord.ScheduledEvent, user: discord.User
     ) -> None:
-        if event_is_pub(event):
-            pub_event = await self.api_client.get_pub_event_by_discord_id(event.id)
-            if pub_event:
-                person = await self.api_client.get_person_for_discord_member(user)
-                pub_event = await self.api_client.remove_attendee_from_pub_event(
-                    pub_event.id, person.id
-                )
+        pub_event = await self.api_client.get_pub_event_by_discord_id(event.id)
+        if pub_event:
+            person = await self.api_client.get_person_for_discord_member(user)
+            pub_event = await self.api_client.remove_attendee_from_pub_event(
+                pub_event.id, person.id
+            )
 
-                if pub_event:
-                    attendee_ids = {a.id for a in pub_event.attendees}
-                    if person.id in attendee_ids:
-                        await user.send(
-                            f"You have removed your interest from the pub on {pub_event.timestamp}, but you are still registered on the pub system. Please log in and RSVP."
-                        )
-                    else:
-                        LOGGER.info(f"Removed {person.display_name} from {pub_event}")
+            if pub_event:
+                attendee_ids = {a.id for a in pub_event.attendees}
+                if person.id in attendee_ids:
+                    await user.send(
+                        f"You have removed your interest from the pub on {pub_event.timestamp}, but you are still registered on the pub system. Please log in and RSVP."
+                    )
+                else:
+                    LOGGER.info(f"Removed {person.display_name} from {pub_event}")
 
     async def handle_pub_event_change(
         self,
         client: "DiscordClient",
         old_event: discord.ScheduledEvent,
         new_event: discord.ScheduledEvent,
+        pub_event: PubEventSchema,
     ) -> None:
         self.pub_channel = client.get_channel(client.config.pub.channel_id)
         assert isinstance(self.pub_channel, discord.TextChannel)
@@ -246,10 +247,6 @@ class PubModule(Module):
             # The Pub has started.
             LOGGER.info("A pub event has started.")
 
-            pub_event = await self.api_client.get_pub_event_by_discord_id(new_event.id)
-            if not pub_event:
-                LOGGER.error("Pub Event does not exist.")
-                return
             pub = pub_event.pub
             formatted_pub_name = get_formatted_pub_name(pub, self.client.config)
             await self.pub_channel.send(
