@@ -138,8 +138,8 @@ class PubCommand(Group):
             else:
                 return attendee.display_name
 
-        attendee_mentions = " ,".join(_get_display(a) for a in pub_event.attendees)
-        tombstone_mentions = " ,".join(_get_display(a) for a in pub_event.tombstoned_attendees)
+        attendee_mentions = ", ".join(_get_display(a) for a in pub_event.attendees)
+        tombstone_mentions = ", ".join(_get_display(a) for a in pub_event.tombstoned_attendees)
 
         pub_channel = guild.get_channel(self.config.pub.channel_id)
         assert isinstance(pub_channel, discord.TextChannel)
