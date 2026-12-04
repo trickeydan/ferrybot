@@ -45,7 +45,9 @@ class DiscordClient(discord.Client):
     async def on_ready(self) -> None:
         LOGGER.info(f"Logged on as {self.user}!")
 
-        if len(guilds := [guild async for guild in self.fetch_guilds()]) != 1:
+        # Use the cached guilds rather than fetch_guilds, which returns partial guilds
+        # without channels or scheduled events.
+        if len(guilds := self.guilds) != 1:
             raise RuntimeError(
                 f"Expected to connect to exactly 1 guild, found {len(guilds)}",
             )
